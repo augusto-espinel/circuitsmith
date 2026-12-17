@@ -1,51 +1,81 @@
-# CircuitSmith Companion UI
+# CircuitSmith Companion UI (`companion/`)
 
-AI copilot companion for KiCad schematic design (powered by HephAIstus Core).
+React 18 + TypeScript + Vite web/desktop interface for **CircuitSmith** (powered by the **HephAIstus** core engine).
 
-## Development
+---
+
+## Development Quick Start
 
 ```bash
-# Install dependencies
+cd companion
 npm install
 
-# Start development server
+# Start Vite dev server on http://localhost:3000
 npm run dev
 
-# Build for production
+# Build production bundle
 npm run build
 ```
 
-## Architecture
+---
+
+## Frontend Architecture
 
 - **Framework:** React 18 + TypeScript
-- **Build:** Vite
-- **Components:** Radix UI primitives
-- **Routing:** React Router
+- **Build Tool:** Vite (`port 3000` in development)
+- **UI Primitives:** Radix UI + custom engineering dark/light theme (`src/styles/index.css`, `src/components/Layout.css`)
+- **Math & Markdown:** `MarkdownRenderer.tsx` with KaTeX formula support and collapsible `<think>` reasoning traces
+- **State Management:** `AppContext.tsx` and `DialogContext.tsx` with custom hooks (`useSession`, `useSchematic`, `useSimulation`, `useLLM`, `useLLMProviders`)
 
-## Pages
+---
 
-- **Schematic View** (`/`) — Current schematic state and components
-- **Context Inspector** (`/context`) — Debug view of assembled LLM context
-- **Patch-Plan Diff** (`/diff`) — Before/after comparison of proposed changes
-- **History Browser** (`/history`) — Searchable decision history
+## Application Views (`src/pages/`)
 
-## Tauri Integration
+| Route / View | Component | Purpose |
+|--------------|-----------|---------|
+| **Chat** (`/chat` or default) | `Chat.tsx` | Conversational engineering copilot, collapsible `<think>` blocks, inline `PatchApprovalCard` validation & one-click Apply/Reject |
+| **Schematic View** (`/`) | `SchematicView.tsx` | Interactive browser for parsed schematic components, pin-to-net bindings, and SPICE directives |
+| **Patch-Plan Diff** (`/diff`) | `PatchPlanDiff.tsx` | Side-by-side structural delta inspection (`DiffView.tsx`) before applying mutations |
+| **Context Inspector** (`/context`) | `ContextInspector.tsx` | Live inspection of the 5-layer LLM prompt (`ContextView.tsx`) and per-layer token usage (`TokenBudgetView.tsx`) |
+| **History Browser** (`/history`) | `HistoryBrowser.tsx` | Full-text search (`SQLite FTS5`) across project conversation history and past patch decisions |
+| **Settings** (`/settings`) | `Settings.tsx` | LLM provider (`Ollama` / `OpenRouter`), model selection (`LLMSelector.tsx`), and request timeout configuration |
 
-To build as a desktop app with Tauri:
+### Global Header Controls (`src/components/Layout.tsx`)
 
-1. Install Rust: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
-2. Install Tauri CLI: `cargo install tauri-cli`
-3. Initialize Tauri: `cargo tauri init`
-4. Build: `cargo tauri build`
+- **Load Schematic (`LoadSchematicDialog.tsx`):** Loads a `.kicad_sch` file and initializes/restores `<project>/.circuitsmith/`.
+- **Import Simulation (`ImportSimulationDialog.tsx`):** Ingests `ngspice` CSV waveforms and/or console logs into `<project>/.circuitsmith/simulations/`.
+- **Session & Freshness Badge (`SessionStatus.tsx`):** Displays active project, component/net count, and real-time simulation freshness (`current` vs. `stale`).
 
-The companion will communicate with the Python backend via HTTP/WebSocket.
+---
 
-## Backend API
+## Backend API Integration (`http://localhost:8000`)
 
-The companion expects a backend server at `http://localhost:8000` with these endpoints:
+The Companion UI communicates with the FastAPI backend (`backend/api/server.py`) across 20 endpoints:
 
-- `POST /api/context/assemble` — Assemble LLM context
-- `POST /api/llm/generate` — Generate patch-plan
-- `GET /api/history/search` — Search history
-- `GET /api/history/recent` — Get recent history
-- `GET /api/schematic/state` — Get current schematic state
+### Session & Schematic Endpoints
+- `GET /` — Health check (`{"status": "ok", "service": "hephaistus-companion-api"}`)
+- `GET /api/session/status` — Active session metadata, schematic hash, SPICE libraries, and simulation freshness
+- `POST /api/session/restore` — Restore persisted session from `<project>/.circuitsmith/session.json`
+- `POST /api/schematic/load` — Parse `.kicad_sch` file, discover project root, and load `.lib` SPICE models
+- `GET /api/schematic/state` — Full component, pin, net, and SPICE directive graph
+- `GET /api/schematic/check-stale` — Check whether `.kicad_sch` has been modified on disk
+
+### Simulation Endpoints
+- `GET /api/simulation/state` — Active simulation run status, convergence, and staleness warning
+- `POST /api/simulation/load` — Load existing simulation run from `.circuitsmith/simulations/`
+- `POST /api/simulation/import` — Ingest new CSV waveform and/or `ngspice` console log (archiving prior runs via FIFO)
+
+### Context, LLM & Patch Endpoints
+- `GET /api/llm/providers` — Available `Ollama` and `OpenRouter` providers and models
+- `POST /api/context/assemble` — Assemble 5-layer token-budgeted context for inspection
+- `POST /api/llm/generate` — Execute LLM turn, extract `<think>` reasoning trace, and parse/validate `hephaistus/patch-plan/v1`
+- `POST /api/patch/validate` — Run 4-stage validation on a candidate patch plan (`--dry-run`)
+- `POST /api/patch/apply` — Apply validated patch plan to `.kicad_sch` and re-verify round-trip parse
+- `GET /api/debug/last-prompt` — Retrieve `<project>/.circuitsmith/last_prompt.json`
+
+### History Endpoints
+- `GET /api/history/search` — Full-text FTS5 search over project conversation history
+- `GET /api/history/recent` — Retrieve recent exchanges
+- `GET /api/history/stats` — Conversation and token statistics
+- `POST /api/summary/generate` — Condense older history exchanges
+- `DELETE /api/history` — Clear current project conversation history

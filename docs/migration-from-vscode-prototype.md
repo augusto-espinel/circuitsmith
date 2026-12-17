@@ -1,71 +1,34 @@
 # Migration from the VS Code Prototype
 
-Date: 2026-08-19
-Branch: `feature/companion-reset`
+Historical Record Date: 2026-08-19
 
 ## Purpose
 
-This document records how the original VS Code extension prototype was archived and what the new `feature/companion-reset` branch is meant to preserve, abandon, or replace.
+This document records how the initial VS Code extension prototype was archived and what the standalone **CircuitSmith** companion architecture (`main` branch) preserved, retired, and replaced.
 
-## Archive
+## Archive Reference
 
-The old implementation was preserved before the reset:
+The initial VS Code extension implementation is preserved in git history:
 
-- Branch: `archive/vscode-prototype`
-- Tag: `vscode-prototype-2026-08-19`
-- Suggested local worktree: `../hephaistus-legacy`
+- **Archive Branch:** `archive/vscode-prototype`
+- **Archive Tag:** `vscode-prototype-2026-08-19`
 
-These references allow the old code and docs to be inspected without polluting the new branch.
+## Architectural Evolution
 
-## Why the reset happened
+The product architecture evolved from a VS Code-hosted extension into a standalone web/desktop companion (`FastAPI` + `React/Vite`) sitting beside KiCad:
 
-The product target changed from a VS Code-hosted extension to a KiCad schematic/simulation copilot. The new target requires:
+| Initial VS Code Prototype | CircuitSmith / HephAIstus Architecture |
+|---------------------------|----------------------------------------|
+| VS Code extension webview | Standalone React + TypeScript Companion UI (`companion/`) |
+| Persisted `state.json` ledger | On-demand circuit graph derived directly from `.kicad_sch` |
+| Extension-coupled LLM calls | Multi-provider Python orchestrator (`hephaistus_llm`) + 5-layer context service (`hephaistus_context`) |
+| Manual text edits | 4-gate validated `hephaistus/patch-plan/v1` with stub-based net restructuring |
+| Simulation placeholder | Full `ngspice` console, DC OP, and waveform compression module (`hephaistus_simulation`) |
+| Global extension storage | Project-scoped `<project>/.circuitsmith/` persistence (`session.json`, FTS5 `history.db`, FIFO simulation archive) |
 
-- a companion UI beside KiCad;
-- deterministic KiCad/simulation context;
-- previewable AI actions;
-- reduced dependency on a VS Code extension host;
-- no persisted JSON state as the architectural source of truth.
+## Core Engineering Lessons Retained
 
-## What is preserved
-
-- fixture material for schematic parsing and round-trip experiments;
-- decoupled collaboration between human schematic control and AI-assisted optimization;
-- stub-based schematic restructuring semantics;
-- emphasis on deterministic validation;
-- the idea that LLM output must become structured patches before mutation.
-
-## What is abandoned
-
-- VS Code extension as the product endpoint;
-- VS Code file watcher and sync panel as final UX;
-- mandatory `state.json` product ledger;
-- old extension browser/webview architecture;
-- extension packaging/build tooling.
-
-## What is replaced
-
-| Old concept | New concept |
-|---|---|
-| VS Code extension | Companion desktop application |
-| `state.json` product ledger | Runtime derived circuit graph |
-| LLM bridge in extension | Orchestration service |
-| KiCad file watcher in VS Code | Companion/backend project watcher |
-| Manual UI patches | Previewable patch cards |
-| Simulation module placeholder | First-class simulation adapter |
-| IPC speculation | Optional future KiCad adapter |
-
-## Lessons carried forward
-
-1. **Round-trip fidelity is the critical gate.** KiCad schematic mutation must preserve format details, UUIDs, instances, library symbols, and hierarchy semantics.
-2. **Stub-based restructuring is still the right mutation pattern.** It avoids geometric layout changes while allowing topology edits.
-3. **Validation must be deterministic.** The LLM cannot be trusted to rewrite files directly.
-4. **Simulation output must be captured by the backend.** Screenshots and copied console output are fallback context, not authoritative data.
-5. **The product value is the loop.** Ingest context, explain/diagnose, propose, preview, apply, validate, and compare.
-
-## Branch hygiene guidance
-
-- Do not copy old files into an untracked `_reference/` folder inside this repo.
-- Use the archive branch/tag or legacy worktree instead.
-- New implementation should be introduced deliberately from the new architecture documents.
-- If an old module is revived, port it explicitly and document why it is still valid.
+1. **Round-Trip Fidelity Is the Critical Gate:** Every `.kicad_sch` mutation must preserve S-expression formatting, UUIDs, symbol instances, `lib_symbols`, and `Sim.*` properties, verified by a temporary-copy re-parse before touching the user's file.
+2. **Stub-Based Restructuring Beats Wire Geometry Surgery:** Expressing topological edits as pin net re-assignments with short labeled wire stubs avoids corrupting human-authored wire routing.
+3. **Neuro-Symbolic Separation:** The LLM proposes declarative JSON patch plans (`hephaistus/patch-plan/v1`); the deterministic backend validates and applies them.
+4. **Structured Simulation Telemetry:** Simulator console logs, operating points, and waveforms are parsed and summarized deterministically rather than pasted as raw text or screenshots.

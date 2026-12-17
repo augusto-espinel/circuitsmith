@@ -1,223 +1,110 @@
-# HephAIstus Use Cases Blueprint
+# CircuitSmith Engineering Use Cases Blueprint
 
-Version: 2.1
-Date: 2026-08-20
-Status: Implementation progress
+Version: 2.3
+Status: Core Use Cases Implemented
 
 ## Purpose
 
-This blueprint turns Augusto's actual LLM-assisted electronics workflow into product use cases. It emphasizes eliminating manual copy/paste while preserving human approval for design changes.
-
-## Use case families
-
-### UC-01: Explain schematic behavior
-
-**User prompt**
-
-"Explain what this rectifier/filter stage does."
-
-**Context used**
-
-- schematic graph;
-- component values;
-- net topology;
-- datasheet/model metadata if available;
-- prior simulation results when referenced.
-
-**Expected result**
-
-A focused explanation naming concrete symbols and nets, with no file mutation.
+This blueprint maps real-world analog and power-electronics engineering workflows into concrete **CircuitSmith** product use cases. Every use case eliminates manual copy/paste of schematic files and simulator outputs while preserving human approval for design mutations.
 
 ---
 
-### UC-02: Diagnose wiring/connectivity mistakes
+## Use Case Catalog
 
-**User prompt**
+### UC-01: Explain Schematic Behavior
 
-"Why is my three-level rectifier connection wrong?"
-
-**Context used**
-
-- pin/net memberships;
-- labels and power symbols;
-- ERC output;
-- unconnected or inconsistent stubs;
-- recent patch history.
-
-**Expected result**
-
-A diagnosis that identifies the problematic component pins/nets and proposes a patch plan if requested.
+- **User Prompt:** *"Explain what this rectifier and LC filter stage does."*
+- **Context Assembled:** Schematic component/net graph (`Session` layer), embedded SPICE `.lib` models, and active simulation operating points if available.
+- **Expected Outcome:** A technical explanation referencing concrete symbols (`D1–D4`, `C1`, `R1`) and canonical net names (`dc_plus`, `Net-(C1-Pad1)`), with zero file mutation.
+- **Status:** ✅ Implemented
 
 ---
 
-### UC-03: Tune simulation parameters
+### UC-02: Diagnose Wiring & Connectivity Mistakes
 
-**User prompt**
-
-"This transient simulation is failing to converge. What should I change?"
-
-**Context used**
-
-- simulation deck/settings;
-- ngspice stdout/stderr;
-- convergence errors;
-- waveform data if present.
-
-**Expected result**
-
-Suggested parameter changes presented as a simulation patch preview, then optional rerun.
+- **User Prompt:** *"Why is my three-level rectifier or IGBT half-bridge connection wrong?"*
+- **Context Assembled:** Coordinate-normalized pin-to-net memberships (`Y-UP` → `Y-DOWN` transform), power symbols, unconnected pins, and SPICE subcircuit pin mappings (`1=C 2=G 3=E 4=Tc`).
+- **Expected Outcome:** Pinpoints the exact miswired component terminals and optionally proposes a `hephaistus/patch-plan/v1` patch (`pin.assign_net` or `net.split`).
+- **Status:** ✅ Implemented
 
 ---
 
-### UC-04: Interpret simulator console output
+### UC-03: Tune Simulation Directives & Convergence Parameters
 
-**User prompt**
-
-"Why did ngspice fail after this timestep change?"
-
-**Context used**
-
-- captured console output;
-- deck settings;
-- simulation run metadata;
-- previous successful/failed runs.
-
-**Expected result**
-
-An explanation grounded in normalized simulator logs, not copy/pasted console text.
+- **User Prompt:** *"This transient simulation is failing to converge. What timestep or solver options should I change?"*
+- **Context Assembled:** Active SPICE directives (`.tran`, `.options`, `.ic`, `.nodeset`), `ngspice` console error logs, and waveform trends.
+- **Expected Outcome:** Proposes a `simulation.set_directive` patch plan (e.g., adjusting `reltol`, `abstol`, `method=gear`, or `.ic` initial conditions) with a preview card.
+- **Status:** ✅ Implemented
 
 ---
 
-### UC-05: Compare simulation runs
+### UC-04: Interpret Simulator Console Output
 
-**User prompt**
-
-"What changed after increasing the damping resistance?"
-
-**Context used**
-
-- two run records;
-- parameter deltas;
-- waveform summaries;
-- pass/fail status.
-
-**Expected result**
-
-Comparison of parameter and waveform changes with relevant metrics.
+- **User Prompt:** *"Why did `ngspice` fail or warn after changing the switching frequency?"*
+- **Context Assembled:** Parsed simulator console output (`hephaistus_simulation/parser.py`), convergence status, and singular-matrix / timestep-too-small diagnostics.
+- **Expected Outcome:** Root-cause explanation tied to specific schematic nodes or subcircuit models without manual log pasting.
+- **Status:** ✅ Implemented
 
 ---
 
-### UC-06: Suggest implementation approaches
+### UC-05: Track Simulation Freshness & Run History
 
-**User prompt**
-
-"What is a good way to implement a constant-power load here?"
-
-**Context used**
-
-- target net/schematic topology;
-- available component/model patterns;
-- simulation objectives.
-
-**Expected result**
-
-A recommendation plus a previewable schematic/simulation recipe if the user requests implementation.
+- **User Prompt:** *"Has the schematic changed since my last transient run, and what were the settling metrics?"*
+- **Context Assembled:** SHA-256 schematic hash correlation (`is_simulation_stale`), current simulation run summary, and FIFO archive in `<project>/.circuitsmith/simulations/history/`.
+- **Expected Outcome:** Explicit freshness status (`current` vs. `stale`) plus statistical/trend summaries (`overshoot`, `settling_time`, `min`/`max`/`mean`).
+- **Status:** ✅ Implemented
 
 ---
 
-### UC-07: Insert a measurement shunt
+### UC-06: Synthesize Behavioral SPICE Models (`B-Sources`)
 
-**User prompt**
-
-"Insert a small current shunt between C1 and R2."
-
-**Context used**
-
-- net topology;
-- pin assignments;
-- affected component terminals.
-
-**Expected result**
-
-A stub-based patch plan that splits the net, introduces the shunt, re-parses, and validates via ERC.
-
-**Implementation status:** ✅ **Implemented** (2026-08-04). Stub-based restructuring supports series insertions, chained splits, parallel additions, and library symbol embedding. 26/26 tests passing. kicad-cli ERC confirms zero new violations vs fixture baseline.
+- **User Prompt:** *"Model the output stage as a behavioral constant-power load (`B-source`) or update the gate modulation equation."*
+- **Context Assembled:** Target nets, existing behavioral sources (`B1`), and SPICE expression syntax rules in the `System` layer.
+- **Expected Outcome:** Emits a `component.add` or `component.update_value` patch that configures `Sim.Device = "SPICE"` and writes properly escaped `Sim.Params = "type=\"B\" model=\"...\""` without hidden-attribute suppression.
+- **Status:** ✅ Implemented
 
 ---
 
-### UC-08: Add or modify a simulation model
+### UC-07: Insert a Series Measurement Shunt (`Stub-Based Restructuring`)
 
-**User prompt**
-
-"Model this output as a constant-power load."
-
-**Context used**
-
-- selected output/net;
-- SPICE-compatible subcircuit or behavioral model;
-- simulation recipe.
-
-**Expected result**
-
-A patch that can update schematic/model references or simulation-side model injection, depending on the product stage.
+- **User Prompt:** *"Insert a `1 mΩ` current-sense shunt resistor between `C1` and `R2`."*
+- **Context Assembled:** Net topology (`dc_plus`), member pins (`C1.1`, `R2.2`), and existing component references.
+- **Expected Outcome:** A 2-operation `hephaistus/patch-plan/v1` (`net.split` moving `R2.2` to `dc_plus_shunt`, followed by `component.add` placing `R3` across `dc_plus` and `dc_plus_shunt`), verified via temporary-copy round-trip parsing and `kicad-cli sch erc`.
+- **Status:** ✅ Implemented (26/26 automated round-trip & ERC tests passing)
 
 ---
 
-### UC-09: Patch preview and safe apply
+### UC-08: Replicate Complex SPICE Subcircuit Components
 
-**User prompt**
-
-"Show me exactly what will change before applying."
-
-**Expected result**
-
-A patch card listing affected symbols, pins, nets, model files, and simulation settings, with dry-run/validation metadata.
+- **User Prompt:** *"Add `Q2` and `Q3` as parallel/half-bridge IGBT stages matching `Q1`."*
+- **Context Assembled:** `Q1` library symbol (`Traction_Power_Components:2MBI1500XYF170_Switch`), inherited `Sim.*` properties, and `.lib` subcircuit pin definitions.
+- **Expected Outcome:** New component instances are staged cleanly outside existing symbol origin bounds with all required `Sim.Device`, `Sim.Library`, `Sim.Name`, and `Sim.Pins` attributes copied to the instances.
+- **Status:** ✅ Implemented
 
 ---
 
-### UC-10: Rollback and audit
+### UC-09: Interactive Patch Preview, Diff & Safe Apply
 
-**User prompt**
+- **User Prompt:** *"Show me what will change before modifying my schematic."*
+- **Expected Outcome:** Companion UI renders an interactive `PatchApprovalCard` and `PatchPlanDiff` view showing operation details, affected components/nets, and 4-gate validation status, requiring explicit user confirmation before calling `POST /api/patch/apply`.
+- **Status:** ✅ Implemented (`PatchApprovalCard.tsx`, `DiffView.tsx`, `PatchPlanDiff.tsx`)
 
-"The last change made things worse. Undo it."
+---
 
-**Expected result**
+### UC-10: Session History & Decision Audit
 
-A rollback path based on the audit record and, where possible, restored project state plus validation rerun.
+- **User Prompt:** *"Search our previous debugging history for why we changed the snubber capacitor."*
+- **Expected Outcome:** Full-text search (`SQLite FTS5`) across `<project>/.circuitsmith/history.db` via the Companion UI **History Browser** (`/history`) and `ReasoningTrace` context layer.
+- **Status:** ✅ Implemented
 
-## Prioritized milestone use cases
+---
 
-### Milestone 1: Context Copilot
+## Verification Criteria
 
-- UC-01 explain schematic behavior;
-- UC-02 diagnose connectivity mistakes;
-- UC-04 interpret console output;
-- UC-05 compare simulation runs.
+Every use case is evaluated against five engineering invariants:
 
-No mutation required.
-
-### Milestone 2: Simulation Agent
-
-- UC-03 tune simulation parameters;
-- UC-06 suggest implementation approaches;
-- UC-08 add/modify simulation model.
-
-Simulation patches may be applied after preview.
-
-### Milestone 3: Schematic Agent
-
-- UC-07 insert a measurement shunt — ✅ **Implemented** (stub-based restructuring)
-- UC-09 patch preview/apply — partial (apply validated, preview UI pending)
-- UC-10 rollback/audit — not yet implemented
-
-Schematic mutations use the stub-based apply flow and validation gates.
-
-## Quality criteria
-
-For each use case, success means:
-
-- no manual copy/paste of schematic files;
-- no manual copy/paste of simulator output;
-- concrete component/net/parameter references in responses;
-- deterministic validation before apply;
-- auditability after apply.
+1. **Zero Manual File Copy/Paste:** Schematic state and simulation outputs are ingested directly from project files.
+2. **Exact Reference Grounding:** Responses cite real component designators (`R1`, `Q1`), pin numbers, and `Net-(Ref-PadName)` nets.
+3. **Constrained Action Space:** Mutations use only the 7 canonical `hephaistus/patch-plan/v1` operations.
+4. **4-Gate Pre-Apply Validation:** Schema → Semantic → Graph Integrity → Temporary-Copy Round-Trip Parse.
+5. **Persistent Project Audit:** All exchanges, prompts, and simulation runs are recorded in `<project>/.circuitsmith/`.

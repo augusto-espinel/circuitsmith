@@ -1,100 +1,100 @@
-# HephAIstus Vision
+# CircuitSmith Vision
 
-Version: 2.1
-Date: 2026-08-20
-Status: Implementation progress
+## One-Sentence Vision
 
-## One-sentence vision
+**CircuitSmith** (powered by the **HephAIstus** core engine) is an AI copilot for KiCad schematic design and SPICE circuit simulation that eliminates manual copy/paste mediation between the electronics engineer, the design files, and the simulation environment.
 
-HephAIstus is an AI copilot for KiCad schematic design and circuit simulation that removes copy/paste mediation between the engineer, the design files, and the simulation environment.
+---
 
-## Problem
+## Problem Statement
 
-Engineers increasingly use LLMs to reason about electronics, but the interaction is still manual and lossy:
+Engineers increasingly use Large Language Models (LLMs) to reason about power electronics and analog/mixed-signal circuits, but conventional chat workflows remain manual, lossy, and error-prone:
 
-- Copy schematic files into a chat.
-- Screenshot the simulator.
-- Paste convergence errors from a console.
-- Manually transcribe proposed changes.
-- Re-run validation and simulation by hand.
+- Copy raw `.kicad_sch` S-expression files or netlists into a chat window.
+- Screenshot waveforms or schematic regions.
+- Paste convergence errors from an `ngspice` console.
+- Manually transcribe proposed component or wiring changes back into KiCad.
+- Re-run Electrical Rules Checks (ERC) and simulations by hand.
 
-That workflow works, but it wastes expert attention on context transport instead of engineering judgment.
+That workflow wastes expert engineering attention on context transport rather than circuit analysis.
 
-Augusto's manual experiments already proved the value: an LLM helped identify rectifier connection mistakes, tune transient simulation parameters, and reason about constant-power-load implementations. HephAIstus exists to automate the context and action loop around that value.
+Initial power-electronics design experiments demonstrated the core value of LLM-assisted engineering: identifying multi-level rectifier wiring mistakes, tuning transient convergence parameters, and synthesizing behavioral constant-power-load (`B-source`) models. CircuitSmith automates the deterministic context and action loop around that capability.
 
-## Product concept
+---
 
-HephAIstus is a desktop companion window that can sit beside KiCad. It has a prompt-driven interface similar to an IDE copilot, but its reasoning is grounded in deterministic engineering context.
+## Product Concept
+
+CircuitSmith is a companion application that sits beside KiCad. It pairs a conversational engineering interface with a deterministic circuit graph and simulation engine (**HephAIstus Core**).
 
 The companion can:
 
-- ingest the current schematic hierarchy;
-- read ERC and simulation artifacts;
-- inspect simulation console output and waveform data;
-- answer questions about the circuit;
-- propose schematic or simulation changes;
-- show a preview before applying anything;
-- execute validated changes;
-- rerun validation and simulation;
-- preserve an audit trail.
+- Ingest the active KiCad schematic hierarchy and embedded/external SPICE subcircuit libraries (`.lib`);
+- Read ERC reports, `ngspice` console logs, DC operating points, and transient waveform data;
+- Answer questions grounded in exact component references, pin assignments, and net names;
+- Propose structured schematic or simulation changes (`hephaistus/patch-plan/v1`);
+- Present an inspectable diff preview before modifying any file;
+- Execute changes through a 4-stage deterministic validation gate (including round-trip re-parsing);
+- Preserve a project-scoped audit trail and simulation archive in `<project>/.circuitsmith/`.
 
-## Operating principles
+---
 
-### 1. Human owns geometry and judgment
+## Operating Principles
 
-The engineer remains responsible for schematic placement, visual organization, architecture, safety, and final acceptance. HephAIstus assists with analysis, parameter tuning, topology experimentation, and validated patches.
+### 1. Human Owns Geometry and Engineering Judgment
 
-### 2. KiCad files are the source of truth
+The engineer remains responsible for schematic layout, visual organization, topology architecture, safety margins, and final acceptance. CircuitSmith assists with circuit analysis, parameter tuning, topology exploration, and validated patch application.
 
-The circuit graph is derived from KiCad project files. A persisted JSON ledger is not required as the system's architectural spine.
+### 2. KiCad Files Are the Single Source of Truth
 
-### 3. LLM proposes; deterministic backend disposes
+The canonical circuit graph is derived directly from `.kicad_sch` files on demand. No external database is allowed to drift from the underlying KiCad schematic.
 
-The LLM may explain, diagnose, and propose. A deterministic backend parses, validates, applies, exports, and simulates. No arbitrary free-form file rewriting by the model.
+### 3. LLM Proposes; Deterministic Backend Disposes
 
-### 4. Every mutation is previewable
+The LLM (**CircuitSmith**) may explain, diagnose, and propose a structured JSON patch plan (`hephaistus/patch-plan/v1`). The deterministic backend (**HephAIstus**) parses, validates, applies, and verifies. The LLM never performs free-form text rewriting on `.kicad_sch` files.
 
-Proposed schematic or simulation changes should be presented as inspectable cards with:
+### 4. Every Mutation Is Previewable
 
-- intent;
-- affected components/nets/parameters;
-- validation plan;
-- risks;
-- dry-run result when possible;
-- apply/revert controls.
+Proposed schematic or simulation mutations are presented as inspectable approval cards showing:
 
-### 5. Validation follows every action
+- Engineering intent;
+- Affected components, pins, nets, or simulation directives;
+- Validation status (schema, semantic, integrity, and temporary-copy round-trip parse);
+- Explicit **Apply** and **Reject** controls.
 
-After an accepted change, HephAIstus must re-parse and validate. Schematic changes should run ERC when available; simulation changes should rerun or compare the requested simulation.
+### 5. Deterministic Verification Follows Every Action
 
-## Target experience
+Every accepted mutation is verified by re-parsing the modified schematic and checking graph invariants. Schematic edits can additionally be validated via `kicad-cli sch erc`, and simulation edits can be cross-checked against subsequent simulation runs.
 
-The user should be able to open a KiCad schematic and ask:
+---
 
-- "Why is this rectifier connection wrong?"
-- "Which net should this pin belong to?"
-- "Why is transient analysis failing to converge?"
-- "What changed between these two simulation runs?"
-- "How should I implement a constant-power load?"
-- "Insert a current shunt between these two components and rerun."
+## Target Experience
 
-The copilot should answer with context, propose a patch when appropriate, and apply it only with explicit confirmation.
+An engineer can open a KiCad schematic in CircuitSmith and ask:
 
-**Implemented:** Stub-based restructuring is fully working for series insertions and net re-assignments. The "insert a current shunt" use case (UC-07) is validated with 26/26 tests passing and kicad-cli ERC confirmation.
+- *"Why is this rectifier or inverter stage wired incorrectly?"*
+- *"Which net is connected to pin 4 (`Tc`) of IGBT `Q1`?"*
+- *"Why is transient analysis failing to converge around `t = 1.2 ms`?"*
+- *"What changed between the current simulation run and the previous run?"*
+- *"How should I model the output stage as a behavioral constant-power load?"*
+- *"Insert a `1 mΩ` current-sense shunt between `C1` and `R2`."*
 
-## Strategic boundary
+CircuitSmith answers using exact schematic and simulation telemetry, proposes a validated `hephaistus/patch-plan/v1` card when a mutation is requested, and applies it only upon confirmation.
 
-HephAIstus is not:
+---
 
-- a replacement for engineering review;
-- an unrestricted autopilot that mutates schematics silently;
-- a generic chat window detached from design context;
-- a copy/paste wrapper around KiCad.
+## Strategic Boundary
 
-## Near-term host decision
+CircuitSmith is **not**:
 
-A truly embedded KiCad schematic plugin/panel is not the immediate target because KiCad 9/10 IPC plugin support is still focused on the PCB editor and schematic support is future work. The near-term host is a standalone companion application that feels integrated while relying only on stable file/CLI interfaces.
+- A replacement for formal electrical engineering sign-off;
+- An autonomous agent that mutates schematics silently in the background;
+- A generic chat wrapper detached from deterministic EDA state;
+- An automatic PCB autorouter or geometric layout engine.
 
-## Success definition
+## Host Architecture Posture
 
-HephAIstus succeeds when an engineer can iterate on schematic and simulation work without manually transporting files, screenshots, plots, or logs into an LLM chat.
+Because upstream KiCad IPC API support is currently focused on the PCB editor (`pcbnew`) while schematic IPC matures, CircuitSmith operates as a standalone web/desktop companion (`FastAPI` + `React/Vite`, Tauri-ready) communicating directly with `.kicad_sch` files, SPICE libraries, and `ngspice` outputs. An optional KiCad IPC adapter is planned as a drop-in layer once schematic IPC stabilizes.
+
+## Success Definition
+
+CircuitSmith succeeds when an engineer can iterate through circuit diagnosis, schematic modification, and SPICE simulation analysis without manually copying files, screenshots, plots, or console logs into an external chat.

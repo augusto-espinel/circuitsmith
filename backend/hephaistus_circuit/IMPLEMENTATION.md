@@ -1,12 +1,14 @@
-# Circuit Engine Implementation
+# Circuit Engine Implementation (`hephaistus_circuit`)
 
-This document contains deep implementation details for the HephAIstus circuit engine.
+This document provides the deep implementation reference for the **HephAIstus** deterministic circuit engine (`backend/hephaistus_circuit/`), covering `.kicad_sch` S-expression parsing, coordinate transformations, SPICE property inheritance, behavioral source (`B-source`) synthesis, 4-gate patch validation, and stub-based net restructuring.
 
-## Parser (`parser.py`)
+---
 
-### Schematic to JSON State
+## 1. Schematic Parser (`parser.py`)
 
-The parser converts `.kicad_sch` S-expressions into structured JSON:
+### 1.1 S-Expression to Canonical JSON Graph
+
+`parse_schematic()` converts a KiCad `.kicad_sch` file into a normalized JSON state dictionary:
 
 ```json
 {
@@ -17,11 +19,12 @@ The parser converts `.kicad_sch` S-expressions into structured JSON:
       "libId": "Device:R",
       "value": "10k",
       "pins": [
-        {"number": "1", "uuid": "...", "net": "dc_plus", "position": {"x": 100, "y": 50}},
-        {"number": "2", "uuid": "...", "net": "dc_minus", "position": {"x": 100, "y": 100}}
+        {"number": "1", "name": "~", "uuid": "...", "net": "dc_plus", "position": {"x": 100.0, "y": 50.0}},
+        {"number": "2", "name": "~", "uuid": "...", "net": "dc_minus", "position": {"x": 100.0, "y": 100.0}}
       ],
       "properties": {"Value": "10k", "Reference": "R1"},
-      "position": {"x": 100, "y": 75, "angle": 0}
+      "spice": {"device": "", "library": "", "name": "", "pins": "", "params": ""},
+      "position": {"x": 100.0, "y": 75.0, "angle": 0}
     }
   ],
   "nets": [
@@ -34,277 +37,163 @@ The parser converts `.kicad_sch` S-expressions into structured JSON:
 }
 ```
 
-### Y-Coordinate Fix (2026-09-04)
+### 1.2 Coordinate Transformation (`Y-UP` Library → `Y-DOWN` Schematic)
 
-**Problem:** Rotated components (IBGTs, transistors) had incorrect pin-to-net assignments.
+**Architectural Challenge:** KiCad library symbol definitions (`lib_symbols`) define pin offsets in a standard Cartesian `Y-UP` coordinate system, whereas KiCad schematic sheets place instances in a screen-space `Y-DOWN` coordinate system. Without negating the local Y axis prior to rotation/mirroring, asymmetrical or rotated multi-pin symbols (such as 4-terminal IGBTs with collector, gate, emitter, and case-temperature pins) map to inverted schematic coordinates and bind to the wrong wire islands.
 
-**Root cause:** KiCad library symbols use Y-UP (Cartesian) coordinates while schematics use Y-DOWN (screen) coordinates.
-
-**Solution:** Negate the Y coordinate when transforming from library to schematic space:
-
-```python
-schematic_y = symbol_y - library_y  # library_y is negated implicitly
-```
-
-### KiCad-Compatible Net Naming
-
-Unnamed nets use KiCad's `Net-(Ref-PadName)` convention:
-
-```python
-# Before: synthetic names like N$1, N$2
-net_name = f"N${net_counter}"
-
-# After: KiCad-compatible names
-net_name = f"Net-({reference}-{pin_name})"
-```
-
-This ensures parser output aligns with simulation logs and netlist exports.
-
-### SPICE Property Inheritance
-
-**Problem:** KiCad stores `Sim.*` properties in library symbols, not instances. When HephAIstus adds components, they're missing SPICE properties needed for simulation.
-
-**Solution:**
-
-1. **Parser merge:** Combine library + instance properties
+**Implementation:**
+When transforming a library pin `(lib_x, lib_y)` onto a placed symbol instance at `(sym_x, sym_y, angle, mirror)`:
+1. Apply the symbol rotation and mirror matrix in local coordinates.
+2. Negate the resulting Y offset when projecting into schematic space:
    ```python
-   lib_props = {p.key: p.value for p in lib_sym.properties}
+   schematic_x = symbol_x + rotated_x
+   schematic_y = symbol_y - rotated_y  # Y-UP library → Y-DOWN schematic
+   ```
+Both `parser.py` (for pin-to-wire net discovery) and `text_apply.py` (for attaching new wire stubs during patch application) enforce this exact transformation.
+
+### 1.3 Wire-Only Connectivity & KiCad-Compatible Net Naming
+
+- **Wire-Island BFS:** KiCad's electrical connectivity model is strictly wire-and-junction based (components do not merge nets across their terminals). The parser discovers connected wire islands via Breadth-First Search (BFS) over wire endpoints, junctions, global/local labels, and power symbols, aggregating multiple disjoint wire islands when they share an explicit net label.
+- **Canonical Unnamed Net Naming (`Net-(Ref-PadName)`):** Rather than emitting arbitrary synthetic net IDs (`N$1`, `N$2`), unnamed wire islands are named deterministically using KiCad's netlist convention:
+  ```python
+  # Example: Net-(C1-Pad1) or Net-(B_gate3-N+)
+  net_name = f"Net-({reference}-{pin_electrical_name_or_number})"
+  ```
+  Because electrical pin names (`C`, `G`, `E`, `Tc`, `N+`, `N-`) are extracted from `lib_symbols`, the parsed JSON state matches `kicad-cli` SPICE netlist exports and `ngspice` operating-point logs 1:1.
+
+---
+
+## 2. SPICE Property Inheritance & Behavioral Source (`B-Source`) Synthesis
+
+### 2.1 KiCad's Two-Level Property Model
+
+KiCad separates symbol properties across two levels in a `.kicad_sch` file:
+1. **Library Symbol (`lib_symbols` section):** Defines default symbol metadata, including all SPICE simulation properties (`Sim.Device`, `Sim.Library`, `Sim.Name`, `Sim.Pins`, `Sim.Type`, `Sim.Params`).
+2. **Placed Instance (`symbol` section):** Stores only instance-specific properties (`Reference`, `Value`, `Footprint`, `Datasheet`) and explicit overrides.
+
+For complex power-electronics subcircuits (e.g., an IGBT module `Traction_Power_Components:2MBI1500XYF170_Switch`), the placed instance `Q1` typically contains only `Reference` and `Value`, relying on KiCad to inherit `Sim.*` attributes from `lib_symbols` at netlist export time.
+
+### 2.2 Dual-Stage Property Inheritance (`parser.py` & `text_apply.py`)
+
+To ensure both accurate LLM context and self-contained schematic mutations, HephAIstus implements SPICE property inheritance at two boundaries:
+
+1. **Read-Path Merge (`parser.py`):**
+   During schematic ingestion, the parser merges default properties from `lib_symbols[lib_id]` with instance properties (where non-empty instance properties override library defaults):
+   ```python
+   lib_props = {p.key: p.value for p in lib_sym.properties} if lib_sym else {}
    merged_props = {**lib_props, **instance_props}
    spice_props = {
-       "device": merged_props.get('Sim.Device', ''),
-       "library": merged_props.get('Sim.Library', ''),
-       ...
+       "device": merged_props.get("Sim.Device", ""),
+       "library": merged_props.get("Sim.Library", ""),
+       "name": merged_props.get("Sim.Name", ""),
+       "pins": merged_props.get("Sim.Pins", ""),
+       "params": merged_props.get("Sim.Params", ""),
    }
    ```
+   Additionally, `spice_library.py` resolves any referenced `Sim.Library` `.lib` files relative to the project directory, strips comment lines (`*`), and injects the complete `.SUBCKT` and `.MODEL` definitions into the Session context layer.
 
-2. **Component creation copy:** When creating instances, copy `Sim.*` properties from library:
-   ```python
-   for prop_name in ['Sim.Device', 'Sim.Library', 'Sim.Name', 'Sim.Pins']:
-       if prop_name in spice_props:
-           property_blocks.append(f'\t\t(property "{prop_name}" "{spice_props[prop_name]}" ...)')
-   ```
+2. **Write-Path Copy (`text_apply.py` → `create_symbol_instance()`):**
+   When `component.add` instantiates a SPICE component (detected via `Sim.Device` in its `lib_symbol` block), `create_symbol_instance()` copies `Sim.Device`, `Sim.Type`, `Sim.Params`, `Sim.Pins`, `Sim.Library`, and `Sim.Name` directly onto the new component instance. This guarantees that newly added components (e.g., adding `Q2` and `Q3` as replicas of `Q1`) are 100% self-contained for `ngspice` simulation.
 
-**Benefits:**
-- Schematic is self-contained
-- Works even if library is missing
-- Safer for patch apply
+### 2.3 Behavioral Sources (`B-Sources`) & Escaped Property Values
 
-**Detection:** SPICE symbols are identified by presence of `Sim.Device` property.
-
-### B-Source Handling
-
-**Problem:** B-sources (behavioral sources) need `Sim.Params` for their equations, but the LLM operates on a semantic `value` field.
-
-**Current design:**
+Behavioral voltage/current sources (`B-sources`, e.g., constant-power loads or gate-drive modulators) require special mapping between the LLM's semantic `value` field and KiCad's SPICE netlist exporter:
 
 ```
-LLM: {"type": "component.update_value", "reference": "B1", "value": "I=10*sin(time)"}
-    ↓ apply layer
-KiCad: Sim.Params = 'type="B" model="I=10*sin(time)"'
+LLM Patch Operation:
+  {"type": "component.update_value", "reference": "B1", "value": "I=V(out)*0.5"}
+    ↓ text_apply.py
+KiCad Instance Properties:
+  Sim.Device = "SPICE"
+  Sim.Params = "type=\"B\" model=\"I=V(out)*0.5\"" (visible, no `(hide yes)`)
 ```
 
-The apply layer detects B-sources and routes the value to `Sim.Params`.
+**Key Invariants Enforced by `text_apply.py`:**
+- **`Sim.Device = "SPICE"`:** KiCad's SPICE exporter requires `Sim.Device` to be set to `"SPICE"` (with `type=\"B\"` inside `Sim.Params`) so the netlister emits a valid behavioral source line rather than an unmapped pin prefix.
+- **`Sim.Params` Visibility:** `Sim.Params` is emitted without `(hide yes)` so KiCad's exporter includes the behavioral equation in the generated netlist.
+- **Escaped Quote Parsing (`replace_property_value`):** Because `Sim.Params` contains nested escaped quotes (`\"`), `replace_property_value()` scans past `\"` escape sequences when locating the closing S-expression quote, preventing string truncation during in-place formula updates.
+- **Runtime Expression Syntax:** The System context layer instructs the LLM to write runtime node/branch expressions without curly braces (e.g., `V=V(in)*2`, whereas `{param}` braces are reserved strictly for static `.param` constants).
 
-**Deferred consideration:** For reasoning about additional fields (e.g., `sim.type`), a `_kicad_fields` object could expose raw properties to the LLM. See `docs/spice_property_inheritance.md` for details.
+---
 
-## Patch Engine (`engine.py`)
+## 3. Patch Validation Engine (`engine.py`)
 
-### Operation Validation
+### 3.1 Four-Stage Validation Pipeline
 
-All operations are validated in this order:
+Every `hephaistus/patch-plan/v1` plan is validated sequentially:
 
-1. **Schema validation** — Required fields, correct types
-2. **Semantic validation** — Referenced components/pins exist
-3. **Integrity validation** — No duplicate UUIDs or references
-4. **Round-trip validation** — Parse after write succeeds
+1. **Schema Validation:** Verifies `schema == "hephaistus/patch-plan/v1"`, non-empty `intent`, and valid parameters for the 7 canonical operations (`CANONICAL_OPS`).
+2. **Semantic Validation:** Confirms that every target component (`reference`) and pin (`pin`) exists in the parsed schematic state, and that `component.add` references do not collide with existing symbols.
+3. **State Integrity Validation (`validate_state_integrity`):** Applies the operations to an in-memory copy of the JSON state (`compute_delta`) and verifies that all component UUIDs, pin UUIDs, and references remain unique.
+4. **Temporary-Copy Round-Trip Validation:** Copies the `.kicad_sch` file into a `tempfile.TemporaryDirectory()`, applies the S-expression text mutations (`apply_delta_to_schematic`), and re-parses the resulting file via `parse_schematic()` (and optionally runs `kicad-cli sch erc`). If re-parsing fails, the mutation is aborted before touching the user's file.
 
-### Error Codes
+### 3.2 Error Code Contract
 
-| Code | Meaning | Recovery |
-|------|---------|----------|
-| `INVALID_SCHEMA` | Malformed JSON | Fix JSON syntax |
-| `UNSUPPORTED_OPERATION` | Unknown operation type | Use supported operation |
-| `UNKNOWN_COMPONENT` | Reference doesn't exist | Use existing reference |
-| `UNKNOWN_PIN` | Pin doesn't exist | Use valid pin number |
-| `INTEGRITY_VIOLATION` | Duplicate UUID/ref | Assign fresh UUIDs |
-| `ROUND_TRIP_FAILED` | Parse after write failed | Check KiCad version |
-| `APPLY_FAILED` | Text-level apply failed | Check schematic integrity |
+| Error Code | Trigger Condition | Recovery Path |
+|------------|-------------------|---------------|
+| `INVALID_SCHEMA` | Malformed JSON or missing required operation keys | Fix JSON structure to match `hephaistus/patch-plan/v1` |
+| `UNSUPPORTED_OPERATION` | Operation `type` not in the 7 canonical operations | Express change using supported atomic operations |
+| `UNKNOWN_COMPONENT` | Target component reference does not exist in schematic | Query session state for exact component reference |
+| `UNKNOWN_PIN` | Target pin number does not exist on component | Use valid pin number from component state |
+| `INTEGRITY_VIOLATION` | Duplicate reference or UUID collision in target state | Choose a unique reference designator |
+| `ROUND_TRIP_FAILED` | Modified temporary schematic failed `parse_schematic()` | Inspect S-expression formatting or library symbol block |
+| `APPLY_FAILED` | Filesystem or text-level mutation error | Verify file permissions and schematic syntax |
 
-### State Mutation
+---
 
-Each operation mutates the JSON state:
+## 4. Deterministic Text Apply (`text_apply.py`)
 
-```python
-def _add_component(state, operation):
-    component = operation["component"]
-    state["components"].append({
-        "uuid": new_uuid(),
-        "reference": component["reference"],
-        "libId": component["lib_id"],
-        "value": component.get("value", ""),
-        "pins": [...],
-    })
-```
+### 4.1 Stub-Based Net Restructuring
 
-## Text Apply (`text_apply.py`)
+Rather than attempting fragile 2D geometric wire routing when inserting series components or splitting nets, HephAIstus uses **stub-based net restructuring**:
 
-### Stub-Based Net Restructuring
+1. **Detect Modified Nets:** Identify any net whose member pin set changes (`old_pins - new_pins`).
+2. **Island Wire Cleanup:** Use `kiutils` BFS over connected wire segments, junctions, and local labels to strip the obsolete wire island cleanly while leaving unrelated nets untouched.
+3. **Power-Symbol Anchoring:** Power symbols (`power:...`) anchor their nets; attempts to reassign a power symbol pin are rejected with a warning.
+4. **Wire-Stub + Label Attachment:** For every pin on a restructured net (and every pin on a newly added component), `text_apply.py` computes the exact schematic pin coordinates (applying the `Y-UP` → `Y-DOWN` transform), emits a short outward wire stub, and attaches a KiCad `(label "<net_name>" ...)` at the stub endpoint.
 
-**Core insight:** Series insertions (shunts, series resistors) are expressed as pin net re-assignments, not wire surgery.
+### 4.2 Symbol Staging & Bounding-Box Calculation (`find_existing_symbols_bounds`)
 
-**Flow:**
+When `component.add` places new symbols onto the schematic, they are staged in a clean vertical column to the right of existing circuitry (`max_x + margin`).
 
-1. **Detect nets losing pins:** Find nets where `old_pins - new_pins`
-2. **Strip all wires/junctions/labels:** Use kiutils island BFS to find connected elements
-3. **Create stubs:** For each re-assigned pin, create:
-   - A short wire from pin position outward
-   - A net label at the wire end with the NEW net name
-4. **Add new components:** Place in staging area with proper pin connections
+- **Origin-Only Bounding Box:** `find_existing_symbols_bounds()` extracts only the **first** `(at x y angle)` block inside each `(symbol ...)` S-expression (the symbol's geometric origin), ignoring subsequent `(at ...)` blocks belonging to offset text properties (`Reference`, `Value`, `Footprint`). This ensures tight, predictable staging coordinates and exact pin-to-stub alignment.
 
-**Example:** Insert R_shunt between R2 and net `dc_plus`:
+### 4.3 Library Symbol Embedding
 
-```json
-{
-  "operations": [
-    {"type": "net.split", "origin_net": "dc_plus", "move_pins": ["R2.2"], "new_net": "dc_plus_shunt"},
-    {"type": "component.add", "component": {"reference": "R_shunt", "lib_id": "Device:R", "pins": {"1": "dc_plus", "2": "dc_plus_shunt"}}}
-  ]
-}
-```
+When `component.add` specifies a `lib_id` (e.g., `Device:R` or `Simulation_SPICE:VDC`) that is not yet present in the schematic's `(lib_symbols ...)` section:
+1. `text_apply.py` resolves the symbol library file via KiCad's global or project `sym-lib-table`.
+2. Extracts the complete `(symbol "<lib_id>" ...)` S-expression definition.
+3. Embeds it into the schematic's `(lib_symbols ...)` header before inserting the component instance.
 
-### Library Embedding
+---
 
-When adding a component with a `lib_id` not in the schematic's `lib_symbols` section:
+## 5. Simulation Directives (`simulation_directive.py`)
 
-1. **Resolve library path:** Search sym-lib-table for library nickname
-2. **Load symbol definition:** Parse from library file
-3. **Embed in schematic:** Add to `lib_symbols` section
-4. **Create instance:** Reference the embedded symbol
+SPICE directives are stored as KiCad schematic `(text ...)` elements and managed through `simulation.set_directive` and `simulation.remove_directive`:
 
-**Missing library:** Warn user to import in KiCad and re-apply.
+| Directive Type | Syntax Emitted | Structured Parameters |
+|----------------|----------------|-----------------------|
+| `tran` | `.tran <step> <stop> [start] [max_step]` | `step`, `stop`, `start`?, `max_step`? |
+| `ac` | `.ac <type> <points> <start> <stop>` | `type` (`dec`/`oct`/`lin`), `points`, `start`, `stop` |
+| `dc` | `.dc <source> <start> <stop> <step>` | `source`, `start`, `stop`, `step` |
+| `op` | `.op` | *(none)* |
+| `options` | `.options <key=value ...>` | Key-value dictionary (e.g., `reltol`, `abstol`, `method`) |
+| `ic` | `.ic V(<node>)=<val> ...` | Initial condition node-voltage pairs |
+| `nodeset` | `.nodeset V(<node>)=<val> ...` | DC convergence nodeset pairs |
+| `include` | `.include "<library_path>"` | External SPICE `.lib` / `.sub` file path |
 
-### Component Staging
+---
 
-New components are placed in a staging area beyond existing symbols:
+## 6. Verification & Testing
 
-```python
-def find_existing_symbols_bounds(content):
-    # Find max x, y of all symbol positions
-    # Stage new components at (max_x + margin, mid_y)
-```
+- **Automated Test Suite (`tests/test_circuit_engine.py`):** Covers schematic parsing, coordinate rotation invariance, no-op round-trips, series shunt insertion (`net.split` + `component.add`), chained net splits, library symbol embedding, SPICE property inheritance, and duplicate-UUID rejection.
+- **Test Schematics (`fixtures/schematics/`):**
+  - `rectifier.kicad_sch` — Full-bridge rectifier + filter stage with `FUJI_2MBI1500XYF170.lib` SPICE subcircuit models.
 
-**Fix (2026-09-03):** Only use symbol positions (first `(at ...)` in block), not property positions which can be offset.
-
-### Value Escaping
-
-**Problem:** B-source formulas contain quotes that need escaping in KiCad format.
-
-**Solution:**
-
-```python
-# Before: type="B" model="I=..."
-# After: type=\"B\" model=\"I=...\"
-sim_params_value = f'type=\"B\" model=\"{model_value}\"'
-```
-
-The `replace_property_value` function properly handles escaped quotes when finding closing quotes.
-
-## Simulation Directive (`simulation_directive.py`)
-
-### Directive Parsing
-
-Each SPICE directive type has specific parameter parsing:
-
-```python
-# .tran <step> <stop> [start] [max_step]
-if directive_type == "tran":
-    parts = params_str.split()
-    params = {"step": parts[0], "stop": parts[1]}
-    if len(parts) >= 3: params["start"] = parts[2]
-    if len(parts) >= 4: params["max_step"] = parts[3]
-
-# .ac <dec/oct/lin> <points> <start> <stop>
-elif directive_type == "ac":
-    parts = params_str.split()
-    params = {"type": parts[0], "points": parts[1], "start": parts[2], "stop": parts[3]}
-```
-
-### Text Block Creation
-
-Directives are stored as KiCad text elements:
-
-```python
-def create_text_block(text, x, y):
-    return f'''(text "{text}"
-    (at {x:.2f} {y:.2f} 0)
-    (effects (font (size 1.27 1.27)))
-)'''
-```
-
-### Supported Directives
-
-| Directive | Parameters |
-|-----------|------------|
-| `tran` | step, stop, start?, max_step? |
-| `ac` | type (dec/oct/lin), points, start, stop |
-| `dc` | source, start, stop, step |
-| `op` | (none) |
-| `options` | key=value pairs |
-| `ic` | V(node)=value pairs |
-| `nodeset` | V(node)=value pairs |
-
-## Testing
-
-### Test Fixtures
-
-- `fixtures/schematics/rectifier.kicad_sch` — 9 components, 5 nets
-- `fixtures/schematics/midpoint_drift_full_SDC.kicad_sch` — IGBT inverter with SPICE models
-
-### Round-Trip Validation
-
-Every patch operation is validated by:
-
-1. Apply to a temporary copy
-2. Re-parse the modified file
-3. Verify parse succeeds
-4. (Optional) Run kicad-cli ERC
-
-```python
-with tempfile.TemporaryDirectory() as temp_dir:
-    temp_schematic = Path(temp_dir) / path.name
-    shutil.copy2(path, temp_schematic)
-    apply_delta_to_schematic(str(temp_schematic), delta)
-    parse_schematic(temp_schematic)  # Must succeed
-```
-
-## Common Issues
-
-### Incorrect Pin Assignments for Rotated Components
-
-**Cause:** Y-coordinate transformation missing or incorrect.
-
-**Fix:** Ensure parser negates library Y coordinates when computing schematic pin positions.
-
-### Duplicate UUID Errors
-
-**Cause:** Hand-copying components without generating fresh UUIDs.
-
-**Fix:** Use `repair_state_integrity()` to assign fresh UUIDs to components and pins.
-
-### Missing SPICE Properties
-
-**Cause:** SPICE symbol added without property inheritance.
-
-**Fix:** Parser merges library + instance properties; component creation copies to instance.
-
-### Stub Wires Not Following Moved Symbols
-
-**Cause:** KiCad doesn't auto-drag connected elements when symbols are moved.
-
-**Fix:** User must manually adjust in KiCad, or request a new patch to fix connectivity.
+---
 
 ## Related Documents
 
-- [`docs/patch-plan-v1.md`](../../docs/patch-plan-v1.md) — Patch-plan schema
-- [`docs/spice_property_inheritance.md`](../../docs/spice_property_inheritance.md) — SPICE property deep dive
-- [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) — Architecture overview
+- [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) — System-wide 4-layer architecture
+- [`docs/patch-plan-v1.md`](../../docs/patch-plan-v1.md) — Formal `hephaistus/patch-plan/v1` JSON schema
+- [`docs/AGENT.md`](../../docs/AGENT.md) — Developer & AI agent orientation

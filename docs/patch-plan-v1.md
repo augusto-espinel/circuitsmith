@@ -1,13 +1,13 @@
-# HephAIstus Patch Plan v1
+# HephAIstus Patch Plan v1 Specification (`hephaistus/patch-plan/v1`)
 
-`hephaistus/patch-plan/v1` is the deterministic contract between the copilot layer and the circuit backend.
+`hephaistus/patch-plan/v1` is the deterministic JSON contract between the **CircuitSmith** AI copilot and the **HephAIstus** circuit engine (`backend/hephaistus_circuit/`).
 
-A patch plan is a JSON object with an explicit schema, human-readable intent, and a bounded operation list.
+Instead of allowing an LLM to edit `.kicad_sch` S-expression files directly, all schematic and simulation modifications must be expressed as a declarative patch plan containing a human-readable `intent` and an ordered list of atomic `operations`.
 
 ```json
 {
   "schema": "hephaistus/patch-plan/v1",
-  "intent": "Insert a 1mΩ current shunt between C1 and R2",
+  "intent": "Insert a 1mΩ current-sense shunt between C1 and R2",
   "operations": [
     {
       "type": "net.split",
@@ -31,11 +31,13 @@ A patch plan is a JSON object with an explicit schema, human-readable intent, an
 }
 ```
 
-## Supported operations
+---
 
-### `pin.assign_net`
+## Supported Atomic Operations (7)
 
-Assign one existing component pin to a net.
+### 1. `pin.assign_net`
+
+Assign an existing component pin to a target net via stub-based net restructuring.
 
 ```json
 {
@@ -46,9 +48,9 @@ Assign one existing component pin to a net.
 }
 ```
 
-### `net.split`
+### 2. `net.split`
 
-Move one or more existing pins from an origin net to a new net. The backend maps this to deterministic pin net assignments and stub-based text application.
+Move one or more existing pins from `origin_net` to `new_net`. The backend translates this into deterministic pin re-assignments and labeled wire stubs.
 
 ```json
 {
@@ -59,9 +61,9 @@ Move one or more existing pins from an origin net to a new net. The backend maps
 }
 ```
 
-### `component.add`
+### 3. `component.add`
 
-Add a component by reference, library ID, value, and pin net assignments.
+Instantiate a new component by reference designator, KiCad library ID (`lib_id`), value, and pin-to-net bindings. Missing library symbols are auto-embedded from `sym-lib-table`, and `Sim.*` properties are automatically inherited from the library symbol.
 
 ```json
 {
@@ -70,30 +72,40 @@ Add a component by reference, library ID, value, and pin net assignments.
     "reference": "R3",
     "lib_id": "Device:R",
     "value": "0.001",
-    "pins": {"1": "dc_plus", "2": "dc_plus_shunt"}
+    "pins": {
+      "1": "dc_plus",
+      "2": "dc_plus_shunt"
+    }
   }
 }
 ```
 
-### `component.update_value`
+### 4. `component.update_value`
 
-Update a component's KiCad `Value` property through targeted text replacement.
-
-```json
-{"type": "component.update_value", "reference": "R2", "value": "1.2"}
-```
-
-### `component.remove`
-
-Remove a component by UUID through the deterministic text-level deletion path.
+Update a component's KiCad `Value` property (or `Sim.Params` behavioral equation when the target component is a SPICE `B-source`).
 
 ```json
-{"type": "component.remove", "reference": "R3"}
+{
+  "type": "component.update_value",
+  "reference": "R2",
+  "value": "1.2k"
+}
 ```
 
-### `simulation.set_directive`
+### 5. `component.remove`
 
-Create or update a simulation directive (SPICE command) in the schematic.
+Remove a component instance from the schematic by reference designator.
+
+```json
+{
+  "type": "component.remove",
+  "reference": "R3"
+}
+```
+
+### 6. `simulation.set_directive`
+
+Create or update a SPICE simulation directive text block in the schematic.
 
 ```json
 {
@@ -107,79 +119,96 @@ Create or update a simulation directive (SPICE command) in the schematic.
 }
 ```
 
-Supported directives:
-
+**Supported Directive Types:**
 - `tran` — Transient analysis (`.tran <step> <stop> [start] [max_step]`)
-- `ac` — AC analysis (`.ac <dec/oct/lin> <points> <start> <stop>`)
-- `dc` — DC sweep (`.dc <source> <start> <stop> <step>`)
-- `op` — Operating point (`.op`)
-- `options` — SPICE options (`.options key=value ...`)
+- `ac` — AC small-signal sweep (`.ac <dec|oct|lin> <points> <start> <stop>`)
+- `dc` — DC transfer sweep (`.dc <source> <start> <stop> <step>`)
+- `op` — DC operating point (`.op`)
+- `options` — Simulator solver options (`.options key=value ...`)
+- `ic` — Initial node conditions (`.ic V(<node>)=<val> ...`)
+- `nodeset` — DC convergence nodesets (`.nodeset V(<node>)=<val> ...`)
+- `include` — External SPICE library inclusion (`.include "<library_path>"`)
 
-If a directive of the same type exists, it will be updated. Otherwise, a new text block is created.
+### 7. `simulation.remove_directive`
 
-### `simulation.remove_directive`
-
-Remove a simulation directive by type.
+Remove an existing SPICE directive by type.
 
 ```json
-{"type": "simulation.remove_directive", "directive": "tran"}
+{
+  "type": "simulation.remove_directive",
+  "directive": "tran"
+}
 ```
 
-## Validation layers
+---
 
-The backend validates plans in this order:
+## Four-Stage Validation Pipeline
 
-1. **Schema validation** — version, operation list, operation shape, required fields.
-2. **Semantic validation** — references, pins, unique component references, supported types.
-3. **Integrity validation** — duplicate UUIDs, duplicate references, orphan pins.
-4. **Round-trip validation** — apply to a temporary copy and re-parse before changing the original.
+Every patch plan is verified through four sequential gates in `backend/hephaistus_circuit/engine.py`:
 
-## Structured results
+1. **Schema Validation** — Verifies `schema`, `intent`, `operations` list, and required per-operation fields.
+2. **Semantic Validation** — Confirms all referenced components and pin numbers exist in the parsed schematic state.
+3. **Graph Integrity Validation** — Ensures zero duplicate UUIDs, zero duplicate component references, and valid pin-to-net mappings in the target state delta.
+4. **Temporary-Copy Round-Trip Validation** — Applies the S-expression mutations to an isolated temporary copy of the `.kicad_sch` file and re-parses it (`parse_schematic()`) before any change is written to the original file.
 
-Successful validation returns an envelope such as:
+---
+
+## Result Envelope & Error Codes
+
+Validation (`POST /api/patch/validate` or `--dry-run`) and application (`POST /api/patch/apply`) return a structured envelope:
 
 ```json
 {
   "status": "validated",
   "schema": "hephaistus/patch-plan/v1",
-  "intent": "Insert current shunt",
+  "intent": "Insert a 1mΩ current-sense shunt between C1 and R2",
   "plan_id": "...",
   "created_at": "...",
-  "delta": {"connection_changes": [], "added_components": []},
-  "affected": {"components": ["R2", "R3"], "nets": ["dc_plus", "dc_plus_shunt"]},
-  "changes": ["..."],
+  "delta": {
+    "connection_changes": [...],
+    "added_components": [...]
+  },
+  "affected": {
+    "components": ["R2", "R3"],
+    "nets": ["dc_plus", "dc_plus_shunt"]
+  },
+  "changes": [...],
   "warnings": [],
-  "round_trip": {"parse_ok": true, "erc_exit": null}
+  "round_trip": {
+    "parse_ok": true,
+    "erc_exit": null
+  }
 }
 ```
 
-Apply returns the same shape with `status: "applied"` and `changed_operations`.
+### Canonical Error Codes
 
-## Stable error codes
+| Error Code | Description |
+|------------|-------------|
+| `INVALID_SCHEMA` | Malformed JSON, unsupported schema string, or missing required fields |
+| `UNSUPPORTED_OPERATION` | Operation `type` outside the 7 canonical v1 operations |
+| `UNKNOWN_COMPONENT` | Referenced component designator does not exist in schematic |
+| `UNKNOWN_PIN` | Referenced pin number does not exist on target component |
+| `INTEGRITY_VIOLATION` | Duplicate component reference, duplicate UUID, or invalid graph state |
+| `ROUND_TRIP_FAILED` | Temporary-copy write or re-parse validation failed |
+| `APPLY_FAILED` | Final S-expression text mutation failed |
 
-- `INVALID_SCHEMA` — malformed plan, unsupported schema, missing required fields.
-- `UNSUPPORTED_OPERATION` — operation type outside the v1 registry.
-- `UNKNOWN_COMPONENT` — referenced component does not exist.
-- `UNKNOWN_PIN` — referenced pin does not exist.
-- `INTEGRITY_VIOLATION` — duplicate UUID/reference or invalid graph invariants.
-- `ROUND_TRIP_FAILED` — temporary write/re-parse validation failed.
-- `APPLY_FAILED` — final deterministic text-level apply failed.
+---
 
-## CLI
-
-Validate without touching the original file:
+## CLI Usage
 
 ```bash
-PYTHONPATH=backend .venv/bin/python -m hephaistus_circuit.cli apply-plan \
+source .venv/bin/activate
+
+# Validate a patch plan without touching the original file (--dry-run)
+hephaistus-circuit apply-plan \
   fixtures/schematics/rectifier.kicad_sch \
   examples/patches/insert_shunt.json \
   --dry-run
-```
 
-Apply after preview:
-
-```bash
-PYTHONPATH=backend .venv/bin/python -m hephaistus_circuit.cli apply-plan \
-  fixtures/schematics/rectifier.kicad_sch \
+# Apply a validated patch plan to a schematic copy
+cp fixtures/schematics/rectifier.kicad_sch /tmp/rectifier_test.kicad_sch
+hephaistus-circuit apply-plan \
+  /tmp/rectifier_test.kicad_sch \
   examples/patches/insert_shunt.json
 ```

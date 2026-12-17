@@ -1,52 +1,67 @@
 # Changelog
 
-All notable changes to HephAIstus will be documented in this file.
+All notable changes to **CircuitSmith** and the **HephAIstus** core engine are documented in this file.
+
+## [2.4.0] - 2026-10-14
+
+### Added
+- **CircuitSmith Product Rebrand & Architecture Boundary:**
+  - Established **CircuitSmith** as the user-facing product brand, React companion UI, and project session directory (`.circuitsmith/`), while retaining **HephAIstus** for the internal deterministic Python packages (`hephaistus_*`), CLI tools (`hephaistus-*`), and patch-plan schema (`hephaistus/patch-plan/v1`).
+  - Added automatic backward-compatible fallback in `backend/hephaistus_context/persistence.py` for existing `.hephaistus/` project directories.
+- **Extended SPICE Directive Support:**
+  - Added `.ic`, `.nodeset`, and `.include` directive parsing and synthesis in `hephaistus_circuit/simulation_directive.py`.
+- **Reasoning Trace Extraction & Configurable LLM Timeouts:**
+  - Captured structured reasoning traces (`<think>` blocks and OpenRouter reasoning fields) with collapsible rendering in the Companion UI (`MarkdownRenderer.tsx`).
+  - Added configurable per-provider request timeouts (up to 300s for deep-reasoning models).
+
+### Fixed
+- **Behavioral Source (`B-Source`) SPICE Synthesis (`hephaistus_circuit/text_apply.py`):**
+  - Updated behavioral sources to emit `Sim.Device = "SPICE"` (instead of `"B"`) and visible `Sim.Params` blocks (without `(hide yes)`) for valid KiCad netlist export.
+  - Fixed escaped quote parsing (`\"`) in `replace_property_value` when updating `Sim.Params` behavioral equations.
+- **Component Staging Bounding-Box Calculation:**
+  - Restricted `find_existing_symbols_bounds` to symbol origin coordinates (first `(at x y angle)` block) rather than offset property labels, eliminating wire-stub offset drift on newly added components.
+- **Companion UI Dialog Lifecycle:**
+  - Fixed race condition in `LoadSchematicDialog.tsx` and replaced native browser `prompt()` calls with managed React dialog state.
 
 ## [2.3.0] - 2026-09-04
 
 ### Fixed
-- **Critical: Y-coordinate inversion in pin position calculation.**
-  - KiCad library symbols use Y-UP (Cartesian) coordinates, schematics use Y-DOWN (screen).
-  - Pin positions were incorrectly calculated, causing swapped net assignments for IGBTs and other rotated components.
-  - Fix: Negate Y when transforming from library to schematic space: `schematic_y = symbol_y - library_y`.
-
-- **KiCad-compatible net naming for unnamed nets.**
-  - Changed from synthetic names (`N$1`, `N$2`) to KiCad's `Net-(Ref-PadName)` convention.
-  - Examples: `Net-(C1-Pad1)`, `Net-(B_gate3-N+)`.
-  - Ensures parser output matches simulation logs and netlist exports for LLM cross-referencing.
-
-- **Pin name extraction from library symbols.**
-  - Pin data now includes the electrical name from the library (e.g., `C`, `G`, `E`, `Tc` for IGBTs).
-  - Enables correct `Net-(Ref-PadName)` naming.
+- **Critical: Y-Coordinate Inversion in Pin Position Calculation (`hephaistus_circuit/parser.py`, `text_apply.py`):**
+  - KiCad library symbols use `Y-UP` (Cartesian) coordinates, whereas schematics use `Y-DOWN` (screen) coordinates.
+  - Negated `library_y` during the symbol-to-schematic affine transformation (`schematic_y = symbol_y - library_y`), resolving swapped pin-to-net assignments on rotated/mirrored symbols such as IGBTs.
+- **KiCad-Compatible Net Naming for Unnamed Nets:**
+  - Replaced synthetic net names (`N$1`, `N$2`) with KiCad's canonical `Net-(Ref-PadName)` format (e.g., `Net-(C1-Pad1)`, `Net-(B_gate3-N+)`), ensuring 1:1 cross-referencing between parsed schematic state and `ngspice` simulation logs.
+- **Library Pin Electrical Name Extraction:**
+  - Extracted electrical pin names from `lib_symbols` (`C`, `G`, `E`, `Tc`) to support canonical net naming and SPICE pin mapping.
 
 ### Changed
-- **Removed incorrect net-merge-through-components logic.**
-  - KiCad's netlist model is wire-only; components don't merge wire islands.
-  - Parser now faithfully reports wire connectivity without post-processing merges.
+- **Wire-Only Connectivity Model:**
+  - Removed post-processing net merges across two-terminal components so parser output matches KiCad's strict wire-island netlist model.
 
 ## [2.2.0] - 2026-08-24
 
 ### Added
-- Stub-based net restructuring implementation (commit `30414da`).
-- Power symbol anchoring — move attempts rejected with warning.
-- Library embedding for missing libId symbols via sym-lib-table resolution.
+- **SPICE Property Inheritance (`parser.py`, `text_apply.py`):**
+  - Merged `lib_symbols` properties with instance overrides during parsing and copied `Sim.Device`, `Sim.Library`, `Sim.Name`, `Sim.Pins`, `Sim.Type`, and `Sim.Params` to newly created SPICE instances.
+- **Stub-Based Net Restructuring (`30414da`):**
+  - Implemented deterministic series insertions, chained net splits, power-symbol anchoring, and automatic `sym-lib-table` symbol embedding.
 
 ### Fixed
-- Net coverage accumulation — multiple same-name labels now aggregate (was last-wins).
+- **Net Coverage Accumulation:**
+  - Aggregated disjoint wire islands sharing identical net labels rather than overwriting with last-wins semantics.
 
 ## [2.1.0] - 2026-08-20
 
 ### Added
-- Simulation output parsing module (`hephaistus_simulation`).
-- Waveform post-processing with trend detection, settling time, overshoot calculation.
-- Context assembly combining schematic state + simulation results.
-- Session persistence in project directory (`.hephaistus/`).
+- **Simulation Telemetry Module (`hephaistus_simulation`):**
+  - Added parsers for `ngspice` console output, DC operating points, CSV exports, and `.raw` waveforms.
+  - Implemented waveform post-processing (`WaveformConfig`) with trend detection, settling time, and overshoot extraction.
+  - Added project-scoped session persistence and FIFO simulation archiving.
 
 ## [2.0.0] - 2026-08-18
 
 ### Added
-- FastAPI backend with `/parse`, `/generate`, `/apply` endpoints.
-- React companion UI with chat interface.
-- KiCad schematic parsing via kiutils.
-- LLM orchestration with OpenRouter/Ollama support.
-- Patch plan validation and apply workflow.
+- FastAPI backend (`backend/api/server.py`) with schematic, context, LLM, and patch endpoints.
+- React + TypeScript + Vite companion UI (`companion/`).
+- Deterministic KiCad schematic parser (`kiutils`) and `hephaistus/patch-plan/v1` validation engine.
+- Multi-provider LLM orchestration (`Ollama` and `OpenRouter`).

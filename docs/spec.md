@@ -1,213 +1,153 @@
-# HephAIstus Product Specification
+# CircuitSmith Product Specification
 
-Version: 2.2
-Date: 2026-09-04
-Status: Implementation progress
+Version: 2.4
+Status: Core Complete
 
 ## 1. Scope
 
-HephAIstus provides AI-assisted schematic design and simulation workflows for KiCad projects.
+**CircuitSmith** (powered by the **HephAIstus** core engine) provides AI-assisted schematic analysis, topological patching, and SPICE simulation workflows for KiCad projects.
 
-The product consists of:
+The system consists of four layers:
 
-1. a deterministic backend for KiCad file, validation, and simulation operations;
-2. an LLM orchestration layer for context assembly and patch planning;
-3. a companion desktop UI for chat, preview, apply, and result inspection;
-4. optional future KiCad IPC/plugin adapters.
+1. **Deterministic Backend (`hephaistus_circuit`, `hephaistus_simulation`)** — KiCad `.kicad_sch` parsing, 4-gate patch validation, stub-based net restructuring, and `ngspice` telemetry ingestion;
+2. **Context & LLM Orchestration (`hephaistus_context`, `hephaistus_llm`)** — 5-layer token-budgeted context assembly, provider abstraction (`Ollama` / `OpenRouter`), and `hephaistus/patch-plan/v1` extraction;
+3. **Companion UI (`companion/`)** — React + TypeScript interface for conversational diagnosis, context inspection, patch diff/approval, and session history;
+4. **Future KiCad IPC Adapter** — Optional live selection and dock integration when upstream KiCad schematic IPC matures.
 
-## 2. User roles
+---
 
-### Primary user
+## 2. User Roles
 
-An electronics engineer working in KiCad who wants AI assistance without losing control of schematic geometry, simulation setup, or acceptance decisions.
+### Primary User
 
-### Secondary user
+An electronics or power-systems engineer working in KiCad who wants context-aware AI assistance for schematic debugging and SPICE simulation without surrendering control of schematic geometry, netlist integrity, or acceptance decisions.
 
-A developer/tester running HephAIstus in headless validation or CI contexts.
+### Secondary User
 
-## 3. Supported workflows
+An AI systems researcher or developer running HephAIstus CLI tools (`hephaistus-circuit`, `hephaistus-simulation`, `hephaistus-context`) in headless validation, benchmarking, or CI pipelines.
 
-### 3.1 Ask mode
+---
 
-The user asks a question without authorizing a mutation.
+## 3. Supported Workflows
 
-Examples:
+### 3.1 Ask Mode (Read-Only Analysis)
 
-- Explain a schematic section.
-- Diagnose a wiring mistake.
-- Interpret ERC output.
-- Interpret simulation convergence failure.
-- Compare two simulation runs.
-- Explain a waveform anomaly.
-- Suggest a component or topology approach.
+The engineer queries the copilot without authorizing schematic mutations:
 
-Expected behavior:
+- Explain how a schematic stage operates;
+- Diagnose wiring or pin-assignment errors (including rotated/mirrored symbols);
+- Inspect embedded or external SPICE `.lib` subcircuit definitions;
+- Diagnose `ngspice` convergence failures or timestep issues;
+- Summarize DC operating points or transient waveform metrics (overshoot, settling time, ripple);
+- Recommend topology changes or damping/snubber parameter values.
 
-- use relevant schematic/simulation context;
-- cite concrete components, nets, parameters, or logs;
-- avoid mutating files;
-- optionally propose a previewable action.
+**Expected System Behavior:**
+- Assemble token-budgeted context from the active schematic, SPICE libraries, and simulation runs;
+- Cite exact component references (`R1`, `Q1`), pin identifiers (`Q1.1`, `Net-(C1-Pad1)`), and waveform metrics;
+- Never mutate project files during read-only queries.
 
-### 3.2 Act mode
+### 3.2 Act Mode (Validated Mutation)
 
-The user requests a change.
+The engineer requests a concrete schematic or simulation change:
 
-Examples:
+- Add, remove, or update a component value (`component.add`, `component.remove`, `component.update_value`);
+- Insert a series element (e.g., current-sense shunt or damping resistor) via `net.split` and `pin.assign_net`;
+- Add or update a behavioral SPICE source (`B-source` with `Sim.Device = "SPICE"` and `Sim.Params`);
+- Add, update, or remove SPICE simulation directives (`simulation.set_directive`, `simulation.remove_directive` for `.tran`, `.ac`, `.dc`, `.op`, `.options`, `.ic`, `.nodeset`, `.include`).
 
-- change simulation parameters;
-- insert a shunt or damping element;
-- split/rename a net;
-- add a constant-power load model;
-- rerun a simulation;
-- apply a previously proposed schematic patch.
+**Expected System Behavior:**
+- Emit a structured `hephaistus/patch-plan/v1` JSON object alongside the engineering explanation;
+- Run the 4-stage validation gate (`Schema → Semantic → Integrity → Temp Round-Trip Parse`);
+- Render an interactive Patch Approval Card (`PatchApprovalCard.tsx`) with affected components/nets;
+- Apply the mutation to the `.kicad_sch` file only after explicit user confirmation;
+- Record the exchange and decision rationale in the project session history.
 
-Expected behavior:
+---
 
-- translate the request into a structured patch plan;
-- validate the plan;
-- show an actionable preview;
-- apply only after user confirmation;
-- re-run validation and/or simulation;
-- report the result and retain rollback metadata.
+## 4. Context Sources
 
-## 4. Context sources
+### 4.1 Schematic Project (`hephaistus_circuit`)
 
-The backend should progressively support these inputs:
+- Root `.kicad_sch` file parsed via `kiutils` and deterministic S-expression walkers;
+- Symbols, UUIDs, values, footprints, and coordinate-transformed pin positions (`Y-UP` library → `Y-DOWN` schematic);
+- Wire-island connectivity with canonical KiCad net naming (`Net-(Ref-PadName)` for unnamed nets);
+- Library symbol definitions (`lib_symbols`) and inherited `Sim.*` properties;
+- External SPICE `.lib` files referenced by `Sim.Library` properties (`spice_library.py`).
 
-### Schematic project
+### 4.2 Project-Scoped Session Persistence (`<project>/.circuitsmith/`)
 
-- root `.kicad_sch`
-- hierarchical sheets
-- symbols and properties
-- wires, buses, labels, power symbols, junctions
-- project libraries
-- schematic version/generator metadata
+- `.circuitsmith/session.json` — Active session state, schematic hash, and loaded SPICE library metadata;
+- `.circuitsmith/history.db` — SQLite + FTS5 full-text searchable conversation history;
+- `.circuitsmith/simulations/current/` — Active simulation run metadata, DC OP, and summarized waveforms;
+- `.circuitsmith/simulations/history/` — FIFO archive of the last 5 simulation runs for run-to-run comparison;
+- Automatic project-root discovery from `.kicad_pro` or schematic directory, with backward-compatible fallback to legacy `.hephaistus/` directories.
 
-### Project-scoped session
+### 4.3 Simulation Telemetry (`hephaistus_simulation`)
 
-- `.hephaistus/session.json` — Session state persisted in project directory
-- `.hephaistus/history.db` — Project-scoped conversation history (SQLite/FTS5)
-- `.hephaistus/simulations/` — Simulation run metadata and results
-- Auto-discovery of project root from schematic path
-- Session survives server restarts
+- `ngspice` console output (`stdout`/`stderr`, analysis type, convergence diagnostics, warnings/errors);
+- DC operating point tables (`V(node)` and branch currents);
+- Transient waveforms from `.raw` or exported `.csv` files, compressed via `WaveformConfig` into range, mean, trend (`stable`, `settling`, `rising`, `falling`, `oscillating`), overshoot, settling time, peaks, and zero-crossings;
+- Hash-based staleness detection comparing the schematic hash at simulation time against the current `.kicad_sch` hash.
 
-### Validation
+---
 
-- `kicad-cli sch erc` output
-- parser diagnostics
-- semantic graph validation
+## 5. Deterministic Patch & Schematic Mutation Policy
 
-### Simulation
+### 5.1 Patch Plan Contract (`hephaistus/patch-plan/v1`)
 
-- exported netlists
-- simulation decks/settings
-- simulator stdout/stderr
-- convergence messages
-- waveform/raw data
-- prior run metadata
+Every mutation plan must specify:
+- Schema version (`"hephaistus/patch-plan/v1"`);
+- Human-readable `intent`;
+- Ordered list of `operations` restricted to the 7 canonical operation types (see [`docs/patch-plan-v1.md`](patch-plan-v1.md)).
 
-### Optional UI context
+### 5.2 Stub-Based Net Restructuring (`text_apply.py`)
 
-- user-selected component/net names entered manually
-- project tree metadata
-- screenshot/image attachments as non-authoritative context
+To preserve engineer-authored schematic layout while permitting topological modifications, the backend uses **stub-based net restructuring**:
 
-## 5. Patch model
+- **Series insertions** are expressed as pin net re-assignments (e.g., `R2.2: dc_plus → dc_plus_shunt`) combined with `component.add`;
+- **Net cleanup:** When a net loses member pins, connected wires, junctions, and labels on the modified island are cleanly stripped via `kiutils` island BFS;
+- **Stub attachment:** Re-assigned pins receive a short outward wire stub and a net label carrying their updated net name;
+- **Power symbol anchoring:** Power symbols (`GND`, `+12V`, etc.) anchor their nets; attempts to move power symbol pins are rejected with a validation warning;
+- **Symbol staging & library embedding:** Newly added components are placed in a clean staging column outside existing symbol origin bounds (`find_existing_symbols_bounds`), with missing `lib_id` definitions automatically embedded from KiCad's `sym-lib-table` and `Sim.*` properties copied to the instance.
 
-Patches must be explicit and reviewable.
+---
 
-A patch plan should contain:
+## 6. Validation Gates
 
-- human-readable intent;
-- operation type;
-- target schematic/project;
-- affected symbols, pins, nets, labels, or simulation settings;
-- validation requirements;
-- safety/risk notes;
-- reversible representation when possible.
+Before a mutation can be applied:
 
-The orchestration layer must reject plans that cannot be mapped to deterministic backend operations.
+1. **Schema Gate (`INVALID_SCHEMA`, `UNSUPPORTED_OPERATION`):** Valid JSON conforming to `hephaistus/patch-plan/v1`.
+2. **Semantic Gate (`UNKNOWN_COMPONENT`, `UNKNOWN_PIN`):** All referenced components and pin numbers exist in the parsed schematic state.
+3. **Integrity Gate (`INTEGRITY_VIOLATION`):** No duplicate component references, duplicate UUIDs, or orphaned pin mappings in the target delta state.
+4. **Round-Trip Gate (`ROUND_TRIP_FAILED`):** The delta is applied to an isolated temporary copy of the `.kicad_sch` file and re-parsed via `parse_schematic()` (plus optional `kicad-cli sch erc`) before touching the user's file.
 
-## 6. Schematic mutation policy
+---
 
-The backend uses **stub-based restructuring** semantics (implemented 2026-08-04):
+## 7. Companion UI Architecture (`companion/`)
 
-- **Series insertions** are expressed as pin net re-assignments (e.g., `R2.2: dc_plus → dc_plus_shunt`)
-- **Net cleanup** — when a net loses member pins, ALL wires/junctions/labels are stripped via kiutils island BFS
-- **Stub attachment** — every former member pin gets a stub (wire + net label) carrying its NEW net name
-- **Power symbols** anchor their nets; move attempts are rejected with warning
-- **Library embedding** — missing libId symbols are auto-embedded from installed KiCad libraries via sym-lib-table resolution
-- **UUID preservation** — instances and pin UUIDs are preserved; new components emit proper `(pin N (uuid ...))` and `(instances ...)` blocks
-- **Net coverage** — multiple disjoint stub islands per net name are supported (labels aggregate, not last-wins)
+Implemented as a React 18 + TypeScript + Vite web/desktop application (`http://localhost:3000`) communicating with the FastAPI backend (`http://localhost:8000`):
 
-This approach preserves user geometry where possible and avoids physical wire-breaking operations.
+- **Chat (`Chat.tsx`)** — Markdown/KaTeX rendering, collapsible `<think>` reasoning traces, inline `PatchApprovalCard` previews, and one-click Apply/Reject controls;
+- **Schematic View (`SchematicView.tsx`)** — Component, pin, net, and SPICE directive browser;
+- **Patch-Plan Diff (`PatchPlanDiff.tsx`)** — Detailed before/after delta inspection;
+- **Context Inspector (`ContextInspector.tsx`)** — Live view of the 5-layer assembled LLM prompt and per-layer token budget consumption (`TokenBudgetView.tsx`);
+- **History Browser (`HistoryBrowser.tsx`)** — FTS5 full-text search across past engineering queries and applied patches;
+- **Settings (`Settings.tsx`)** — Provider (`Ollama` / `OpenRouter`) and model configuration;
+- **Header Controls (`Layout.tsx`)** — Load Schematic dialog (`LoadSchematicDialog.tsx`), Import Simulation dialog (`ImportSimulationDialog.tsx`), and real-time session/simulation freshness badge (`SessionStatus.tsx`).
 
-## 7. Validation gates
+---
 
-Before accepting a mutation:
+## 8. Implementation Status
 
-- plan must be structurally valid;
-- referenced components/nets must exist;
-- target file must be available and not conflicting with an unsaved live editor state;
-- patch must use supported operation types.
-
-After mutation:
-
-- schematic must re-parse;
-- ERC should be run when applicable;
-- simulation should be rerun when requested;
-- results must be stored with run metadata.
-
-## 8. Companion UI requirements
-
-The UI should provide:
-
-- persistent chat pane;
-- context source list;
-- patch preview cards;
-- apply/revert controls;
-- simulation run history;
-- waveform/log viewers;
-- audit log;
-- explicit indication of file freshness and active project.
-
-## 9. Non-goals for initial implementation
-
-Initial implementation does not require:
-
-- an embedded KiCad dock panel;
-- schematic selection awareness through IPC;
-- PCB editing;
-- arbitrary geometry auto-placement;
-- silent autonomous schematic mutation;
-- cloud-only execution.
-
-## 10. Technology posture
-
-Preferred near-term interfaces:
-
-- `.kicad_sch` direct file parsing/mutation;
-- `kicad-cli sch erc` for schematic validation;
-- `kicad-cli sch export netlist --format spice` for simulation export;
-- ngspice/PySpice for simulation execution;
-- PySide/Qt or local web UI for the companion window;
-- KiCad IPC/plugin as a future enhancement once schematic support is appropriate.
-
-## 11. Implementation status
-
-### Completed
-
-- **KiCad ingestion (2026-07-18):** Extension activation, file watcher, Python/KiUtils path resolution, KiCad 10 parsing, JSON state generation.
-- **Stub-based net restructuring (2026-08-04):** Full apply flow with 26/26 tests passing. Operations include: no-op, series insertion, chained splits, parallel additions, component embedding (Device:L), and duplicate-UUID abort. kicad-cli ERC validates zero new violations vs fixture baseline.
-- **Y-coordinate fix (2026-09-04):** Pin position calculation corrected for KiCad's coordinate system (library Y-UP → schematic Y-DOWN). Critical for rotated components like IGBTs.
-- **KiCad-compatible net naming (2026-09-04):** Unnamed nets now use `Net-(Ref-PadName)` convention, matching KiCad's netlist export format for simulation log cross-referencing.
-- **Session persistence (2026-08-21):** Project-scoped sessions in `.hephaistus/` directory. Auto-discovery of project root. Session state survives server restarts. Shared context service for LLM requests.
-
-### In progress
-
-- Simulation context pipeline
-- Companion chat UI
-
-## 12. Acceptance criteria
-
-A milestone is complete only when it can answer questions or execute changes against retained fixture projects without manual copy/paste of schematic files, console output, or simulation result metadata.
+| Capability | Status | Reference |
+|------------|--------|-----------|
+| KiCad `.kicad_sch` S-expression parser & JSON graph | ✅ Complete | `backend/hephaistus_circuit/parser.py` |
+| `Y-UP` → `Y-DOWN` coordinate transform & `Net-(Ref-PadName)` naming | ✅ Complete | `backend/hephaistus_circuit/parser.py` |
+| Stub-based net restructuring & 4-gate patch validation | ✅ Complete | `backend/hephaistus_circuit/engine.py`, `text_apply.py` |
+| SPICE library `Sim.*` inheritance & `B-Source` (`Sim.Device="SPICE"`) synthesis | ✅ Complete | `backend/hephaistus_circuit/IMPLEMENTATION.md` |
+| Simulation output ingestion (`ngspice` console, DC OP, `.raw`/`.csv` waveforms) | ✅ Complete | `backend/hephaistus_simulation/` |
+| Project-scoped session persistence & FIFO simulation archive (`.circuitsmith/`) | ✅ Complete | `backend/hephaistus_context/persistence.py` |
+| 5-layer token-budgeted LLM context assembly | ✅ Complete | `backend/hephaistus_context/context_service.py` |
+| Multi-provider LLM orchestration (`Ollama` + `OpenRouter`) & `<think>` extraction | ✅ Complete | `backend/hephaistus_llm/orchestrator.py` |
+| React + TypeScript Companion UI (6 views + dialogs) | ✅ Complete | `companion/src/` |
+| Native KiCad schematic IPC plugin | ⏳ Future | Pending upstream KiCad schematic IPC API |

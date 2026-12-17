@@ -1,34 +1,35 @@
-# HephAIstus Manual Test Procedures
+# CircuitSmith / HephAIstus API & Manual Verification Guide
 
-Version: 1.0
-Date: 2026-08-21
+Version: 2.0
 
 ## Prerequisites
 
-- Python 3.9+ with virtual environment
-- Ollama running locally (for local LLM tests)
-- OpenRouter API key configured in `.env`
-- KiCad installed (for schematic validation)
+- Python 3.9+ with virtual environment (`.venv`)
+- `Ollama` running locally (`http://localhost:11434`) for local LLM tests
+- `OPENROUTER_API_KEY` configured in `.env` for cloud LLM tests
+- KiCad (`kicad-cli`) installed for optional ERC verification
 
 ## Environment Setup
 
 ```bash
-cd /path/to/hephaistus
+git clone https://github.com/augusto-espinel/circuitsmith.git
+cd circuitsmith
+python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
-pip install python-dotenv  # If not already installed
 ```
 
-Create `.env` file in project root:
+Create `.env` in the repository root (if using OpenRouter):
 
 ```
-OPENROUTER_API_KEY=sk-or-v1-...
+OPENROUTER_API_KEY=<your_api_key>
 ```
 
-Start the API server:
+Start the FastAPI server (`port 8000`):
 
 ```bash
-uvicorn api.server:app --host 127.0.0.1 --port 8000
+hephaistus-api
+# Or directly: python backend/api/server.py
 ```
 
 ---
@@ -87,30 +88,30 @@ curl -s http://localhost:8000/api/session/status | python3 -m json.tool
 **Purpose:** Load a KiCad schematic and verify session persistence.
 
 ```bash
-curl -s -X POST "http://localhost:8000/api/schematic/load?path=/path/to/hephaistus/fixtures/schematics/rectifier.kicad_sch" | python3 -m json.tool
+curl -s -X POST "http://localhost:8000/api/schematic/load?path=$(pwd)/fixtures/schematics/rectifier.kicad_sch" | python3 -m json.tool
 ```
 
 **Expected:**
 ```json
 {
   "status": "loaded",
-  "path": "/path/to/hephaistus/fixtures/schematics/rectifier.kicad_sch",
-  "project_root": "/path/to/hephaistus/fixtures/schematics",
+  "path": ".../fixtures/schematics/rectifier.kicad_sch",
+  "project_root": ".../fixtures/schematics",
   "relative_path": "rectifier.kicad_sch",
   "components": 10,
   "nets": 5,
-  "session_file": "/path/to/hephaistus/fixtures/schematics/.hephaistus/session.json"
+  "session_file": ".../fixtures/schematics/.circuitsmith/session.json"
 }
 ```
 
 **Verify:**
-- `project_root` is discovered correctly
-- `.hephaistus/` directory created
+- `project_root` is discovered automatically
+- `.circuitsmith/` directory is created
 - `session.json` file exists
 
 ```bash
-ls -la fixtures/schematics/.hephaistus/
-cat fixtures/schematics/.hephaistus/session.json | python3 -m json.tool
+ls -la fixtures/schematics/.circuitsmith/
+cat fixtures/schematics/.circuitsmith/session.json | python3 -m json.tool
 ```
 
 ---
@@ -128,9 +129,9 @@ curl -s http://localhost:8000/api/session/status | python3 -m json.tool
 {
   "has_session": true,
   "session_id": "...",
-  "project_root": "/path/to/hephaistus/fixtures/schematics",
+  "project_root": ".../fixtures/schematics",
   "schematic": {
-    "path": "/path/to/hephaistus/fixtures/schematics/rectifier.kicad_sch",
+    "path": ".../fixtures/schematics/rectifier.kicad_sch",
     "relative_path": "rectifier.kicad_sch",
     "hash": "8ddd5b109eb9f3eb",
     "component_count": 10,
@@ -153,7 +154,7 @@ curl -s http://localhost:8000/api/schematic/state | python3 -m json.tool
 **Expected:**
 ```json
 {
-  "path": "/path/to/hephaistus/fixtures/schematics/rectifier.kicad_sch",
+  "path": ".../fixtures/schematics/rectifier.kicad_sch",
   "hash": "8ddd5b109eb9f3eb",
   "component_count": 10,
   "net_count": 5,
@@ -247,7 +248,7 @@ curl -s -X POST http://localhost:8000/api/llm/generate \
 curl -s -X POST http://localhost:8000/api/session/restore | python3 -m json.tool
 ```
 
-**Expected:** Session restored from `.hephaistus/session.json`.
+**Expected:** Session restored from `.circuitsmith/session.json` (with automatic fallback to legacy `.hephaistus/session.json` if present).
 
 ---
 
@@ -287,12 +288,12 @@ curl -s "http://localhost:8000/api/history/search?q=component&limit=5" | python3
 **Steps:**
 
 1. Load schematic from project A
-2. Verify `.hephaistus/` in project A
+2. Verify `.circuitsmith/` in project A
 3. Load schematic from project B (different path)
-4. Verify `.hephaistus/` in project B
+4. Verify `.circuitsmith/` in project B
 5. Check session status shows project B
 
-**Expected:** Each project has its own `.hephaistus/` directory and session.
+**Expected:** Each project has its own `.circuitsmith/` directory and session.
 
 ---
 
@@ -322,7 +323,7 @@ curl -s -X POST "http://localhost:8000/api/schematic/load?path=/path/to/project/
 1. Load schematic with SPICE library references:
 
 ```bash
-curl -s -X POST "http://localhost:8000/api/schematic/load?path=/path/to/hephaistus/fixtures/schematics/rectifier.kicad_sch" | python3 -m json.tool
+curl -s -X POST "http://localhost:8000/api/schematic/load?path=$(pwd)/fixtures/schematics/rectifier.kicad_sch" | python3 -m json.tool
 ```
 
 2. Check session status for SPICE libraries:
@@ -485,7 +486,7 @@ curl -s -X POST http://localhost:8000/api/simulation/import \
   -d '{"csv_path": "/tmp/test2.csv"}'
 
 # Check history
-ls -la fixtures/schematics/.hephaistus/simulations/history/
+ls -la fixtures/schematics/.circuitsmith/simulations/history/
 ```
 
 **Expected:**
@@ -557,7 +558,7 @@ curl -s http://localhost:8000/api/simulation/state | python3 -m json.tool
 }
 ```
 
-**Explanation:** Loading a different project creates a NEW session (separate `.hephaistus/` directory). This is correct behavior - simulation staleness only applies within the same project.
+**Explanation:** Loading a different project creates a NEW session (separate `.circuitsmith/` directory). This is correct behavior — simulation staleness only applies within the same project.
 
 ---
 
@@ -599,19 +600,19 @@ curl -s -X POST http://localhost:8000/api/llm/generate \
 
 ```bash
 # After importing
-ls -la fixtures/schematics/.hephaistus/simulations/
+ls -la fixtures/schematics/.circuitsmith/simulations/
 
 # Stop server
-pkill -f "uvicorn api.server:app"
+pkill -f "hephaistus-api"
 
 # Restart
-uvicorn api.server:app --host 127.0.0.1 --port 8000 &
+hephaistus-api &
 
 # Restore session
 curl -s -X POST http://localhost:8000/api/session/restore | python3 -m json.tool
 
 # Check history persists
-ls -la fixtures/schematics/.hephaistus/simulations/history/
+ls -la fixtures/schematics/.circuitsmith/simulations/history/
 ```
 
 **Expected:** History folders persist after restart.
@@ -656,7 +657,7 @@ ollama pull gemma4:e4b
 
 ```bash
 # Check permissions
-ls -la fixtures/schematics/.hephaistus/
+ls -la fixtures/schematics/.circuitsmith/
 
 # Check for errors in server log
 tail -20 /tmp/hephaistus.log
@@ -738,7 +739,7 @@ Run all tests with a single script:
 # test-api.sh - Run all API tests
 
 BASE_URL="http://localhost:8000"
-SCHEMATIC="/path/to/hephaistus/fixtures/schematics/rectifier.kicad_sch"
+SCHEMATIC="$(pwd)/fixtures/schematics/rectifier.kicad_sch"
 
 # Test 1: Health Check
 echo "Test 1: Health Check"
